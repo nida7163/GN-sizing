@@ -9,7 +9,7 @@ import { MeasurementCanvas } from "@/components/grippy/MeasurementCanvas";
 import { PageContainer } from "@/components/grippy/PageContainer";
 import { useSizing } from "@/hooks/use-sizing";
 import type { Point, MeasurementPointsMap, FingerImagesMap, FingerCalibrationsMap, MeasurementMap } from "@/hooks/use-sizing";
-import { fingerOrder, fingerLabels, getClosestSize, sizeCharts, NailShape } from "@/lib/sizeChart";
+import { fingerOrder, fingerLabels, getClosestSize, isValidMeasurementMm, isValidPixelsPerMm, sizeCharts, NailShape } from "@/lib/sizeChart";
 import type { FingerName, SizeKey } from "@/lib/sizeChart";
 
 const PROGRESS_TOTAL = 8; // 0=Landing, 1=Hand, 2=Shape, 3–7=Thumb–Pinky
@@ -321,11 +321,11 @@ function MeasureStep({
   refIdx: number;
   onRefIdxChange: (i: number) => void;
   onSetFingerImage: (finger: FingerName, url: string) => void;
-  onCalibrate: (finger: FingerName, left: Point, right: Point, referenceMm?: number) => void;
-  onMeasure: (fingerIdx: number, distPx: number, left: Point, right: Point) => void;
+  onCalibrate: (finger: FingerName, left: Point, right: Point, referenceMm?: number) => boolean;
+  onMeasure: (fingerIdx: number, distPx: number, left: Point, right: Point) => boolean;
   onUndo: () => void;
-  onUpdateMeasurement: (finger: FingerName, left: Point, right: Point) => void;
-  onRecalibrate: (finger: FingerName, cardLeft: Point, cardRight: Point, referenceMm: number) => void;
+  onUpdateMeasurement: (finger: FingerName, left: Point, right: Point) => boolean;
+  onRecalibrate: (finger: FingerName, cardLeft: Point, cardRight: Point, referenceMm: number) => boolean;
 }) {
   const finger = fingerOrder[currentFinger];
   const label  = fingerLabels[finger];
@@ -357,9 +357,12 @@ function MeasureStep({
   };
 
   const commitCalibrate = (left: Point, right: Point) => {
-    onCalibrate(finger, left, right, REF_OBJECTS[refIdx].mm);
-    setCalWarn(null);
-    setPhase("measure");
+    if (onCalibrate(finger, left, right, REF_OBJECTS[refIdx].mm)) {
+      setCalWarn(null);
+      setPhase("measure");
+    } else {
+      setCalCanvasKey(k => k + 1);
+    }
   };
 
   const handleCalibrateAttempt = (_dist: number, left: Point, right: Point) => {
@@ -367,7 +370,7 @@ function MeasureStep({
     const pixelsPerMm = pixelWidth / REF_OBJECTS[refIdx].mm;
     // Reject if the tap distance looks like a nail (< 1.5 px/mm means the card
     // was only ~130px wide, far too narrow — user likely tapped the finger)
-    if (pixelsPerMm < 1.5 || pixelsPerMm > 30) {
+    if (!isValidPixelsPerMm(pixelsPerMm)) {
       setCalWarn({ dist: _dist, left, right });
     } else {
       commitCalibrate(left, right);
@@ -382,9 +385,13 @@ function MeasureStep({
   };
 
   const handleMeasureAttempt = (dist: number, left: Point, right: Point) => {
-    const ppm     = fingerCalibrations[finger]?.pixelsPerMm ?? 5;
+    const ppm = fingerCalibrations[finger]?.pixelsPerMm;
+    if (!ppm) {
+      setPhase("calibrate");
+      return;
+    }
     const widthMm = Math.abs(right.x - left.x) / ppm;
-    if (widthMm < 5 || widthMm > 25) {
+    if (!isValidMeasurementMm(widthMm)) {
       setMeasureWarn({ mm: widthMm, dist, left, right });
     } else {
       onMeasure(currentFinger, dist, left, right);
@@ -928,13 +935,17 @@ export default function Size() {
 
   useEffect(() => {
     if (state.step === 6 && Object.keys(state.measurements).length === fingerOrder.length) {
-      const arr = getMeasurementArray(state);
-      const { size, confidence, sizedUp, originalSize } = getClosestSize(arr, state.shape ?? "short-round");
-      sessionStorage.setItem(
-        "grippy_result",
-        JSON.stringify({ size, confidence, sizedUp, originalSize, isGiftMode, measurements: state.measurements, hand: state.hand, shape: state.shape })
-      );
-      navigate("/results");
+      try {
+        const arr = getMeasurementArray(state);
+        const { size, confidence, sizedUp, originalSize } = getClosestSize(arr, state.shape ?? "short-round");
+        sessionStorage.setItem(
+          "grippy_result",
+          JSON.stringify({ size, confidence, sizedUp, originalSize, isGiftMode, measurements: state.measurements, hand: state.hand, shape: state.shape })
+        );
+        navigate("/results");
+      } catch {
+        reset();
+      }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.step, state.measurements]);
@@ -998,6 +1009,11 @@ export default function Size() {
             )}
             {state.step === 3 && (
               <PageContainer key={`finger-${state.currentFinger}`} stepKey={`finger-${state.currentFinger}`}>
+                {state.error && (
+                  <div className="mx-5 mt-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 font-mono text-xs leading-relaxed text-rose-700">
+                    {state.error}
+                  </div>
+                )}
                 <MeasureStep
                   key={`measure-${state.currentFinger}`}
                   currentFinger={state.currentFinger}

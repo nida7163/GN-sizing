@@ -44,6 +44,7 @@ export function MeasurementCanvas({
   const committedRef = useRef(false);
   const lineColorRef = useRef(lineColor);
   const onMeasureRef = useRef(onMeasure);
+  const onImageErrorRef = useRef(onImageError);
 
   // Sync every render so event-handler refs are never stale
   zoomRef.current      = zoom;
@@ -52,6 +53,7 @@ export function MeasurementCanvas({
   committedRef.current = committed;
   lineColorRef.current = lineColor;
   onMeasureRef.current = onMeasure;
+  onImageErrorRef.current = onImageError;
 
   // ── Commit timer — tracked so we can cancel it on undo/reset/unmount ─────
   const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -208,10 +210,10 @@ export function MeasurementCanvas({
     };
     img.onerror = () => {
       setImgFailed(true);
-      onImageError?.();
+      onImageErrorRef.current?.();
     };
     img.src = imageUrl;
-  }, [imageUrl]); // onImageError intentionally omitted — stable callback ref
+  }, [imageUrl]);
 
   // Cancel any pending commit timer on unmount to prevent firing into a dead component
   useEffect(() => () => {
