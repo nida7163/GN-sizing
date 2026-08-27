@@ -42,11 +42,33 @@ export interface SizeResult {
 }
 
 const SIZE_ORDER: SizeKey[] = ["XS", "S", "M", "L"];
+const MIN_REASONABLE_WIDTH_MM = 5;
+const MAX_REASONABLE_WIDTH_MM = 25;
+
+export function isValidMeasurementMm(value: number): boolean {
+  return Number.isFinite(value) && value >= MIN_REASONABLE_WIDTH_MM && value <= MAX_REASONABLE_WIDTH_MM;
+}
+
+export function validateMeasurements(measurements: readonly number[]): string | null {
+  if (measurements.length !== fingerOrder.length) {
+    return `Expected ${fingerOrder.length} measurements, received ${measurements.length}.`;
+  }
+
+  const invalidIndex = measurements.findIndex(value => !isValidMeasurementMm(value));
+  if (invalidIndex !== -1) {
+    return `${fingerLabels[fingerOrder[invalidIndex]]} measurement must be between ${MIN_REASONABLE_WIDTH_MM} and ${MAX_REASONABLE_WIDTH_MM} mm.`;
+  }
+
+  return null;
+}
 
 export function getClosestSize(
   measurements: number[],
   shape: NailShape = "short-round"
 ): { size: SizeKey; confidence: number; sizedUp: boolean; originalSize: SizeKey } {
+  const validationError = validateMeasurements(measurements);
+  if (validationError) throw new Error(validationError);
+
   const chart = sizeCharts[shape];
 
   // Compute distance to each size
@@ -80,6 +102,12 @@ export function getClosestSize(
 
 export const PIXELS_PER_MM = 5;
 
-export function pixelsToMm(pixels: number, calibrationRatio = PIXELS_PER_MM): number {
+export function isValidPixelsPerMm(value: number): boolean {
+  return Number.isFinite(value) && value >= 1.5 && value <= 30;
+}
+
+export function pixelsToMm(pixels: number, calibrationRatio: number): number {
+  if (!Number.isFinite(pixels) || pixels <= 0) throw new Error("Measurement points must be separated by a positive distance.");
+  if (!isValidPixelsPerMm(calibrationRatio)) throw new Error("Photo calibration is missing or invalid.");
   return Math.round((pixels / calibrationRatio) * 10) / 10;
 }

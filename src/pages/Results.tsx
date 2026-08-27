@@ -5,7 +5,7 @@ import { ArrowLeft, ShoppingBag, Share2 } from "lucide-react";
 import { ResultCard } from "@/components/grippy/ResultCard";
 import { GrippyButton } from "@/components/grippy/Button";
 import { AuthModal } from "@/components/grippy/AuthModal";
-import { SizeKey, NailShape, shapeLabels, fingerOrder, fingerLabels, sizeCharts } from "@/lib/sizeChart";
+import { SizeKey, NailShape, shapeLabels, fingerOrder, fingerLabels, isValidMeasurementMm, sizeCharts } from "@/lib/sizeChart";
 import type { FingerName } from "@/lib/sizeChart";
 import type { MeasurementMap } from "@/hooks/use-sizing";
 import { saveSizingSession } from "@/lib/grippy-supabase";
@@ -48,22 +48,26 @@ export default function Results() {
     const VALID_SIZES:  SizeKey[]   = ["XS", "S", "M", "L"];
 
     if (paramSize && paramShape && paramHand) {
-      if (!VALID_SHAPES.includes(paramShape) || !VALID_SIZES.includes(paramSize)) {
+      if (!VALID_SHAPES.includes(paramShape) || !VALID_SIZES.includes(paramSize) || (paramHand !== "left" && paramHand !== "right")) {
         navigate("/size");
         return;
       }
       const measurements: MeasurementMap = {};
       if (paramM) {
-        paramM.split(",").forEach((val, i) => {
-          const f = fingerOrder[i];
-          if (f) measurements[f] = parseFloat(val);
+        const values = paramM.split(",").map(val => Number(val));
+        if (values.length !== fingerOrder.length || values.some(value => !isValidMeasurementMm(value))) {
+          navigate("/size");
+          return;
+        }
+        values.forEach((value, i) => {
+          measurements[fingerOrder[i]] = value;
         });
       }
       setResult({
         size:         paramSize,
         shape:        paramShape,
         hand:         paramHand,
-        confidence:   paramConfidence ? parseInt(paramConfidence) : 70,
+        confidence:   paramConfidence ? Math.max(0, Math.min(100, Number.parseInt(paramConfidence, 10) || 70)) : 70,
         measurements,
         sizedUp:      paramSizedUp || undefined,
         originalSize: paramOriginal ?? undefined,

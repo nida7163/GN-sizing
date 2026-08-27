@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from "react";
-import { fingerOrder, FingerName, pixelsToMm, NailShape } from "@/lib/sizeChart";
+import { fingerOrder, FingerName, pixelsToMm, NailShape, isValidPixelsPerMm, isValidMeasurementMm } from "@/lib/sizeChart";
 
 export interface Point { x: number; y: number }
 
@@ -16,6 +16,7 @@ export type FingerCalibrationsMap = Partial<Record<FingerName, CalibrationData>>
 
 export interface SizingState {
   step: number;
+  error: string | null;
   hand: "left" | "right" | null;
   shape: NailShape | null;
   calibration: CalibrationData | null;
@@ -28,6 +29,7 @@ export interface SizingState {
 
 const initialState: SizingState = {
   step: 0,
+  error: null,
   hand: null,
   shape: null,
   calibration: null,
@@ -46,8 +48,8 @@ function loadSavedState(): SizingState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return initialState;
-    const saved = JSON.parse(raw);
-    return { ...initialState, ...saved, fingerImages: {}, step: 0 };
+    const saved = JSON.parse(raw) as Partial<SizingState>;
+    return { ...initialState, ...saved, error: null, fingerImages: {}, step: 0 };
   } catch {
     return initialState;
   }
@@ -87,15 +89,22 @@ export function useSizing() {
     setState(s => ({ ...s, fingerImages: { ...s.fingerImages, [finger]: url } }));
   }, []);
 
-  const setFingerCalibration = useCallback((finger: FingerName, left: Point, right: Point, referenceMm = 20) => {
-    const pixelWidth   = Math.abs(right.x - left.x);
-    const pixelsPerMm  = pixelWidth > 0 ? pixelWidth / referenceMm : 5;
+  const setFingerCalibration = useCallback((finger: FingerName, left: Point, right: Point, referenceMm = 20): boolean => {
+    const pixelWidth  = Math.abs(right.x - left.x);
+    const pixelsPerMm = pixelWidth / referenceMm;
+    if (!isValidPixelsPerMm(pixelsPerMm)) {
+      setState(s => ({ ...s, error: "Calibration looks off. Please retap the outer edges of your reference object." }));
+      return false;
+    }
+
     const cal: CalibrationData = { left, right, pixelsPerMm };
     setState(s => ({
       ...s,
+      error: null,
       calibration: cal,
       fingerCalibrations: { ...s.fingerCalibrations, [finger]: cal },
     }));
+    return true;
   }, []);
 
   const recordMeasurement = useCallback((
@@ -103,23 +112,37 @@ export function useSizing() {
     _widthPx: number,
     left: Point,
     right: Point,
-  ) => {
+  ): boolean => {
     const finger = fingerOrder[fingerIndex];
+    if (!finger) return false;
+
+    let recorded = false;
     setState(s => {
-      const pixelsPerMm = s.calibration?.pixelsPerMm ?? 5;
-      const widthPx     = Math.abs(right.x - left.x);
-      const widthMm     = pixelsToMm(widthPx, pixelsPerMm);
-      const next        = { ...s.measurements,      [finger]: widthMm };
-      const nextPoints  = { ...s.measurementPoints, [finger]: { left, right } };
-      const allDone     = fingerOrder.every(f => next[f] !== undefined);
-      return {
-        ...s,
-        measurements:      next,
-        measurementPoints: nextPoints,
-        currentFinger:     allDone ? fingerIndex : fingerIndex + 1,
-        step:              allDone ? 6 : 3,
-      };
+      const pixelsPerMm = s.fingerCalibrations[finger]?.pixelsPerMm;
+      if (!pixelsPerMm) return { ...s, error: "Please calibrate this photo before measuring your nail." };
+
+      try {
+        const widthPx = Math.abs(right.x - left.x);
+        const widthMm = pixelsToMm(widthPx, pixelsPerMm);
+        if (!isValidMeasurementMm(widthMm)) throw new Error("Nail width is outside the expected range. Please retap the widest part of your nail.");
+
+        const next       = { ...s.measurements,      [finger]: widthMm };
+        const nextPoints = { ...s.measurementPoints, [finger]: { left, right } };
+        const allDone    = fingerOrder.every(f => next[f] !== undefined);
+        recorded = true;
+        return {
+          ...s,
+          error: null,
+          measurements:      next,
+          measurementPoints: nextPoints,
+          currentFinger:     allDone ? fingerIndex : fingerIndex + 1,
+          step:              allDone ? 6 : 3,
+        };
+      } catch (error) {
+        return { ...s, error: error instanceof Error ? error.message : "Unable to record that measurement." };
+      }
     });
+    return recorded;
   }, []);
 
   const undoMeasurement = useCallback(() => {
@@ -141,37 +164,63 @@ export function useSizing() {
     });
   }, []);
 
-  const updateMeasurementForFinger = useCallback((finger: FingerName, left: Point, right: Point) => {
+  const updateMeasurementForFinger = useCallback((finger: FingerName, left: Point, right: Point): boolean => {
+    let updated = false;
     setState(s => {
-      const pixelsPerMm = s.fingerCalibrations[finger]?.pixelsPerMm ?? 5;
-      const widthPx     = Math.abs(right.x - left.x);
-      const widthMm     = pixelsToMm(widthPx, pixelsPerMm);
-      return {
-        ...s,
-        measurements:      { ...s.measurements,      [finger]: widthMm },
-        measurementPoints: { ...s.measurementPoints, [finger]: { left, right } },
-      };
+      const pixelsPerMm = s.fingerCalibrations[finger]?.pixelsPerMm;
+      if (!pixelsPerMm) return { ...s, error: "Please recalibrate this photo before updating the measurement." };
+
+      try {
+        const widthPx = Math.abs(right.x - left.x);
+        const widthMm = pixelsToMm(widthPx, pixelsPerMm);
+        if (!isValidMeasurementMm(widthMm)) throw new Error("Nail width is outside the expected range. Please retap the widest part of your nail.");
+        updated = true;
+        return {
+          ...s,
+          error: null,
+          measurements:      { ...s.measurements,      [finger]: widthMm },
+          measurementPoints: { ...s.measurementPoints, [finger]: { left, right } },
+        };
+      } catch (error) {
+        return { ...s, error: error instanceof Error ? error.message : "Unable to update that measurement." };
+      }
     });
+    return updated;
   }, []);
 
-  const recalibrateFinger = useCallback((finger: FingerName, cardLeft: Point, cardRight: Point, referenceMm = 20) => {
+  const recalibrateFinger = useCallback((finger: FingerName, cardLeft: Point, cardRight: Point, referenceMm = 20): boolean => {
+    const pixelWidth  = Math.abs(cardRight.x - cardLeft.x);
+    const pixelsPerMm = pixelWidth / referenceMm;
+    if (!isValidPixelsPerMm(pixelsPerMm)) {
+      setState(s => ({ ...s, error: "Calibration looks off. Please retap the outer edges of your reference object." }));
+      return false;
+    }
+
+    let recalibrated = false;
     setState(s => {
-      const pixelWidth  = Math.abs(cardRight.x - cardLeft.x);
-      const pixelsPerMm = pixelWidth > 0 ? pixelWidth / referenceMm : 5;
-      const cal: CalibrationData = { left: cardLeft, right: cardRight, pixelsPerMm };
+      const cal = { left: cardLeft, right: cardRight, pixelsPerMm };
       const pts = s.measurementPoints[finger];
       const newMeasurements = { ...s.measurements };
       if (pts) {
-        const nailWidthPx       = Math.abs(pts.right.x - pts.left.x);
-        newMeasurements[finger] = pixelsToMm(nailWidthPx, pixelsPerMm);
+        try {
+          const nailWidthPx = Math.abs(pts.right.x - pts.left.x);
+          const widthMm = pixelsToMm(nailWidthPx, pixelsPerMm);
+          if (!isValidMeasurementMm(widthMm)) throw new Error("Nail width is outside the expected range. Please retap the widest part of your nail.");
+          newMeasurements[finger] = widthMm;
+        } catch (error) {
+          return { ...s, error: error instanceof Error ? error.message : "Unable to recalibrate that measurement." };
+        }
       }
+      recalibrated = true;
       return {
         ...s,
+        error: null,
         calibration:        cal,
         fingerCalibrations: { ...s.fingerCalibrations, [finger]: cal },
         measurements:       newMeasurements,
       };
     });
+    return recalibrated;
   }, []);
 
   // Clears localStorage immediately — don't wait for the persistence effect.
@@ -201,6 +250,7 @@ export function useSizing() {
   ) => {
     setState({
       ...initialState,
+      error: null,
       step: 3,
       hand,
       shape,
